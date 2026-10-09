@@ -46,6 +46,7 @@ dependencies:
   flutter_compass: ^0.8.1
   collection: ^1.19.1
   path: ^1.9.1
+  http: ^1.6.0
 
 dev_dependencies:
   flutter_test:

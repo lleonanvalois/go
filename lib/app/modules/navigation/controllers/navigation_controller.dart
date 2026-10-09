@@ -245,15 +245,19 @@ class NavigationController extends GetxController {
 
       final nodes = nodesData
           .map(
-            (n) => Node(n['id'] as int, n['lat'] as double, n['lon'] as double),
+            (n) => Node(
+              (n['co_no'] ?? n['id']) as int,
+              ((n['nu_latitude'] ?? n['lat']) as num).toDouble(),
+              ((n['nu_longitude'] ?? n['lon']) as num).toDouble(),
+            ),
           )
           .toList();
       final edges = edgesData
           .map(
             (e) => Edge(
-              e['source'] as int,
-              e['target'] as int,
-              (e['distance'] as num).toDouble(),
+              (e['co_no_origem'] ?? e['source']) as int,
+              (e['co_no_destino'] ?? e['target']) as int,
+              ((e['nu_distancia'] ?? e['distance']) as num).toDouble(),
             ),
           )
           .toList();
