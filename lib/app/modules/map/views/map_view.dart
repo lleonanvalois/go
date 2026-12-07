@@ -4,6 +4,7 @@ import 'package:flutter_map/flutter_map.dart' hide MapController;
 import 'package:latlong2/latlong.dart';
 import 'package:go/app/routes/app_routes.dart';
 import '../controllers/map_controller.dart';
+import '../../download_maps/controllers/download_maps_controller.dart';
 
 class MapView extends GetView<MapController> {
   const MapView({super.key});
@@ -14,11 +15,36 @@ class MapView extends GetView<MapController> {
       appBar: AppBar(
         title: const Text('Go - Navegação'),
         actions: [
-          IconButton(
-            icon: const Icon(Icons.download_for_offline_outlined),
-            tooltip: 'Gerenciar Mapas Offline',
-            onPressed: () => Get.toNamed(AppRoutes.downloadMaps),
-          ),
+          Obx(() {
+            final downloadCtrl = Get.isRegistered<DownloadMapsController>()
+                ? Get.find<DownloadMapsController>()
+                : null;
+            final isDownloading = downloadCtrl?.isAnyDownloading ?? false;
+
+            return Stack(
+              alignment: Alignment.center,
+              children: [
+                IconButton(
+                  icon: const Icon(Icons.download_for_offline_outlined),
+                  tooltip: 'Gerenciar Mapas Offline',
+                  onPressed: () => Get.toNamed(AppRoutes.downloadMaps),
+                ),
+                if (isDownloading)
+                  Positioned(
+                    top: 10,
+                    right: 10,
+                    child: Container(
+                      width: 9,
+                      height: 9,
+                      decoration: const BoxDecoration(
+                        color: Colors.cyanAccent,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          }),
           Obx(
             () => Container(
               margin: const EdgeInsets.only(right: 16),
@@ -62,6 +88,7 @@ class MapView extends GetView<MapController> {
             options: MapOptions(
               initialCenter: LatLng(controller.initialLat, controller.initialLon),
               initialZoom: 16.0,
+              onLongPress: (tapPosition, point) => controller.setUserLocation(point),
             ),
             children: [
               Obx(() {
@@ -81,16 +108,18 @@ class MapView extends GetView<MapController> {
                 () => PolylineLayer(
                   polylines: [
                     if (controller.routePoints.isNotEmpty) ...[
-                      // Borda da rota
+                      // Borda contrastante da rota viária
                       Polyline(
                         points: controller.routePoints.toList(),
-                        color: Colors.blue.shade900,
-                        strokeWidth: 8.0,
+                        color: const Color(0xFF0F172A),
+                        strokeWidth: 8.5,
                       ),
-                      // Linha principal da rota
+                      // Linha principal da rota com curvas precisas
                       Polyline(
                         points: controller.routePoints.toList(),
-                        color: Colors.blueAccent.shade400,
+                        color: controller.isOnlineRoute.value
+                            ? Colors.cyanAccent.shade400
+                            : Colors.blueAccent.shade400,
                         strokeWidth: 5.0,
                       ),
                     ],
@@ -145,7 +174,7 @@ class MapView extends GetView<MapController> {
             ],
           ),
 
-          // Barra Flutuante de Busca de Endereço
+          // Barra Flutuante de Busca de Endereço e Mini HUD de Download
           Positioned(
             top: 16,
             left: 16,
@@ -153,6 +182,99 @@ class MapView extends GetView<MapController> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
+                // Mini HUD de Download em Segundo Plano
+                Obx(() {
+                  final downloadCtrl = Get.isRegistered<DownloadMapsController>()
+                      ? Get.find<DownloadMapsController>()
+                      : null;
+                  if (downloadCtrl == null || !downloadCtrl.isAnyDownloading) {
+                    return const SizedBox.shrink();
+                  }
+
+                  final region = downloadCtrl.activeDownloadingRegion;
+                  if (region == null) return const SizedBox.shrink();
+                  final progress = downloadCtrl.activeDownloadProgress;
+
+                  return Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF1E293B),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(
+                        color: Colors.cyanAccent.withValues(alpha: 0.3),
+                        width: 1.2,
+                      ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.black.withValues(alpha: 0.4),
+                          blurRadius: 8,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            const SizedBox(
+                              width: 16,
+                              height: 16,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: Colors.cyanAccent,
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Baixando mapa de ${region.name} (${(progress * 100).toInt()}%)',
+                                style: const TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            GestureDetector(
+                              onTap: () => Get.toNamed(AppRoutes.downloadMaps),
+                              child: const Text(
+                                'VER',
+                                style: TextStyle(
+                                  color: Colors.cyanAccent,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            GestureDetector(
+                              onTap: () => downloadCtrl.cancelDownload(region),
+                              child: const Icon(
+                                Icons.close_rounded,
+                                color: Colors.white60,
+                                size: 18,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(4),
+                          child: LinearProgressIndicator(
+                            value: progress > 0 ? progress : null,
+                            minHeight: 4,
+                            backgroundColor: Colors.white12,
+                            color: Colors.cyanAccent,
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                }),
                 Material(
                   elevation: 6,
                   borderRadius: BorderRadius.circular(16),
@@ -202,7 +324,78 @@ class MapView extends GetView<MapController> {
 
                 // Lista Dropdown com Sugestões de Endereço
                 Obx(() {
-                  if (controller.searchResults.isEmpty) return const SizedBox.shrink();
+                  final query = controller.searchQuery.value.trim();
+                  final isSearching = controller.isSearching.value;
+                  final results = controller.searchResults;
+
+                  if (query.length < 2) return const SizedBox.shrink();
+
+                  // Estado de carregamento inicial sem resultados ainda
+                  if (isSearching && results.isEmpty) {
+                    return Container(
+                      margin: const EdgeInsets.only(top: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade900,
+                        borderRadius: BorderRadius.circular(16),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Colors.black45,
+                            blurRadius: 10,
+                            offset: Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: const Row(
+                        children: [
+                          SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              valueColor: AlwaysStoppedAnimation<Color>(Colors.blueAccent),
+                            ),
+                          ),
+                          SizedBox(width: 12),
+                          Text(
+                            'Buscando endereços...',
+                            style: TextStyle(color: Colors.white70, fontSize: 13),
+                          ),
+                        ],
+                      ),
+                    );
+                  }
+
+                  // Estado quando nenhum resultado é encontrado
+                  if (!isSearching && results.isEmpty) {
+                    return Container(
+                      margin: const EdgeInsets.only(top: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+                      decoration: BoxDecoration(
+                        color: Colors.grey.shade900,
+                        borderRadius: BorderRadius.circular(16),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Colors.black45,
+                            blurRadius: 10,
+                            offset: Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(Icons.location_off_outlined, color: Colors.amberAccent, size: 20),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              'Nenhum resultado para "$query". Tente adicionar bairro ou cidade (ex: Riacho Doce Guamá).',
+                              style: const TextStyle(color: Colors.white70, fontSize: 13),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }
 
                   return Container(
                     margin: const EdgeInsets.only(top: 8),
@@ -221,13 +414,13 @@ class MapView extends GetView<MapController> {
                     child: ListView.separated(
                       shrinkWrap: true,
                       padding: const EdgeInsets.symmetric(vertical: 6),
-                      itemCount: controller.searchResults.length,
+                      itemCount: results.length,
                       separatorBuilder: (context, index) => Divider(
                         color: Colors.grey.shade800,
                         height: 1,
                       ),
                       itemBuilder: (context, index) {
-                        final item = controller.searchResults[index];
+                        final item = results[index];
                         return ListTile(
                           dense: true,
                           leading: CircleAvatar(
@@ -270,6 +463,20 @@ class MapView extends GetView<MapController> {
             ),
           ),
 
+          // Botão flutuante para ir até Belém
+          Positioned(
+            right: 16,
+            bottom: 165,
+            child: FloatingActionButton.small(
+              heroTag: 'belem_quick_btn',
+              backgroundColor: const Color(0xFF1E293B),
+              foregroundColor: Colors.cyanAccent,
+              tooltip: 'Ir para Belém - PA',
+              onPressed: controller.teleportToBelem,
+              child: const Icon(Icons.location_city_rounded),
+            ),
+          ),
+
           // Botão flutuante para centralizar no GPS
           Positioned(
             right: 16,
@@ -308,11 +515,11 @@ class MapView extends GetView<MapController> {
                         SizedBox(
                           width: 20,
                           height: 20,
-                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.blueAccent),
+                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.cyanAccent),
                         ),
                         SizedBox(width: 12),
                         Text(
-                          'Calculando melhor trajeto offline...',
+                          'Traçando rota viária com precisão real...',
                           style: TextStyle(color: Colors.white, fontWeight: FontWeight.bold),
                         ),
                       ],
@@ -340,7 +547,7 @@ class MapView extends GetView<MapController> {
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          const Icon(Icons.directions_car, color: Colors.blueAccent, size: 28),
+                          const Icon(Icons.directions_car, color: Colors.cyanAccent, size: 28),
                           const SizedBox(width: 12),
                           Expanded(
                             child: Column(
@@ -364,24 +571,25 @@ class MapView extends GetView<MapController> {
                                   overflow: TextOverflow.ellipsis,
                                 ),
                                 const SizedBox(height: 8),
-                                Row(
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 4,
                                   children: [
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                                       decoration: BoxDecoration(
-                                        color: Colors.blueAccent.withValues(alpha: 0.2),
+                                        color: Colors.cyanAccent.withValues(alpha: 0.15),
                                         borderRadius: BorderRadius.circular(8),
                                       ),
                                       child: Text(
                                         controller.estimatedDuration.value,
                                         style: const TextStyle(
-                                          color: Colors.blueAccent,
+                                          color: Colors.cyanAccent,
                                           fontWeight: FontWeight.bold,
                                           fontSize: 13,
                                         ),
                                       ),
                                     ),
-                                    const SizedBox(width: 8),
                                     Container(
                                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                                       decoration: BoxDecoration(
@@ -395,6 +603,35 @@ class MapView extends GetView<MapController> {
                                           fontWeight: FontWeight.bold,
                                           fontSize: 13,
                                         ),
+                                      ),
+                                    ),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: Colors.white10,
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            controller.isOnlineRoute.value
+                                                ? Icons.alt_route_rounded
+                                                : Icons.offline_pin_outlined,
+                                            size: 13,
+                                            color: Colors.cyanAccent,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            controller.isOnlineRoute.value
+                                                ? 'Ruas Reais (OSRM)'
+                                                : 'Malha Offline',
+                                            style: const TextStyle(
+                                              color: Colors.white70,
+                                              fontSize: 11,
+                                            ),
+                                          ),
+                                        ],
                                       ),
                                     ),
                                   ],

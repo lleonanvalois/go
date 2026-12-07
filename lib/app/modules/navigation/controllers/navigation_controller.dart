@@ -7,8 +7,7 @@ import 'package:get/get.dart' hide Node;
 import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
-import 'package:go/app/data/providers/database_provider.dart';
-import 'package:go/app/data/services/offline_routing_service.dart';
+import 'package:go/app/data/services/routing_service.dart';
 
 class NavigationController extends GetxController {
   final isHudMode = false.obs;
@@ -240,62 +239,13 @@ class NavigationController extends GetxController {
     nextManeuverIcon.value = Icons.sync;
 
     try {
-      final nodesData = await DatabaseProvider.getNodes();
-      final edgesData = await DatabaseProvider.getEdges();
+      if (routePoints.isNotEmpty) {
+        final destination = routePoints.last;
+        final routingService = RoutingService();
+        final result = await routingService.calculateRoute(current, destination);
 
-      final nodes = nodesData
-          .map(
-            (n) => Node(
-              (n['co_no'] ?? n['id']) as int,
-              ((n['nu_latitude'] ?? n['lat']) as num).toDouble(),
-              ((n['nu_longitude'] ?? n['lon']) as num).toDouble(),
-            ),
-          )
-          .toList();
-      final edges = edgesData
-          .map(
-            (e) => Edge(
-              (e['co_no_origem'] ?? e['source']) as int,
-              (e['co_no_destino'] ?? e['target']) as int,
-              ((e['nu_distancia'] ?? e['distance']) as num).toDouble(),
-            ),
-          )
-          .toList();
-
-      // Encontra o nó da malha mais próximo da posição atual do veículo
-      final distanceCalc = const Distance();
-      Node? nearestStartNode;
-      double minStartDist = double.infinity;
-      for (var node in nodes) {
-        final d = distanceCalc.as(
-          LengthUnit.Meter,
-          current,
-          LatLng(node.lat, node.lon),
-        );
-        if (d < minStartDist) {
-          minStartDist = d;
-          nearestStartNode = node;
-        }
-      }
-
-      if (nearestStartNode != null) {
-        final routingService = OfflineRoutingService();
-        final destinationNodeId = nodes.last.id;
-        final params = RoutingParams(
-          nearestStartNode.id,
-          destinationNodeId,
-          nodes,
-          edges,
-        );
-        final newPathIds = await routingService.calculateRoute(params);
-
-        if (newPathIds.isNotEmpty) {
-          final newRoute = [current]; // Inclui posição atual na frente
-          for (var id in newPathIds) {
-            final n = nodes.firstWhere((node) => node.id == id);
-            newRoute.add(LatLng(n.lat, n.lon));
-          }
-          routePoints.assignAll(newRoute);
+        if (result.points.isNotEmpty) {
+          routePoints.assignAll(result.points);
           _lastSpokenStage = -1;
           _speak("Nova rota calculada. Siga em frente.");
         }

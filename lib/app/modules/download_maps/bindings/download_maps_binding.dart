@@ -4,6 +4,8 @@ import '../controllers/download_maps_controller.dart';
 class DownloadMapsBinding extends Bindings {
   @override
   void dependencies() {
-    Get.lazyPut<DownloadMapsController>(() => DownloadMapsController());
+    if (!Get.isRegistered<DownloadMapsController>()) {
+      Get.put<DownloadMapsController>(DownloadMapsController(), permanent: true);
+    }
   }
 }

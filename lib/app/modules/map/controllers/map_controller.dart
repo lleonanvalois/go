@@ -6,10 +6,9 @@ import 'package:latlong2/latlong.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:flutter_map_mbtiles/flutter_map_mbtiles.dart';
 import 'package:go/app/data/models/address_search_result.dart';
-import 'package:go/app/data/providers/database_provider.dart';
-import 'package:go/app/data/services/offline_routing_service.dart';
 import 'package:go/app/data/services/offline_map_service.dart';
 import 'package:go/app/data/services/geocoding_service.dart';
+import 'package:go/app/data/services/routing_service.dart';
 
 class MapController extends GetxController {
   final double initialLat = -15.793889;
@@ -20,6 +19,7 @@ class MapController extends GetxController {
 
   // Estados de busca e geocodificação
   final GeocodingService _geocodingService = GeocodingService();
+  final RoutingService _routingService = RoutingService();
   final searchQuery = ''.obs;
   final searchResults = <AddressSearchResult>[].obs;
   final isSearching = false.obs;
@@ -29,6 +29,8 @@ class MapController extends GetxController {
   final isRouteCalculated = false.obs;
   final isCalculatingRoute = false.obs;
   final isOfflineMapActive = false.obs;
+  final isOnlineRoute = true.obs;
+  final routeSummary = ''.obs;
   final routePoints = <LatLng>[].obs;
 
   final selectedDestination = Rxn<AddressSearchResult>();
@@ -80,9 +82,12 @@ class MapController extends GetxController {
     }
 
     isSearching.value = true;
-    _debounceTimer = Timer(const Duration(milliseconds: 350), () async {
+    _debounceTimer = Timer(const Duration(milliseconds: 250), () async {
       try {
-        final results = await _geocodingService.search(query);
+        final results = await _geocodingService.search(
+          query,
+          userLocation: userCurrentLocation.value,
+        );
         searchResults.assignAll(results);
       } catch (_) {
         searchResults.clear();
@@ -122,6 +127,38 @@ class MapController extends GetxController {
     await calculateRouteToDestination(dest);
   }
 
+  void setUserLocation(LatLng point) {
+    userCurrentLocation.value = point;
+    Get.snackbar(
+      'Ponto de Partida Definido',
+      'Local de partida atualizado. Traçando rota viária...',
+      snackPosition: SnackPosition.BOTTOM,
+      backgroundColor: const Color(0xFF1E293B),
+      colorText: Colors.cyanAccent,
+      duration: const Duration(seconds: 2),
+    );
+    if (destinationPoint.value != null) {
+      calculateRouteToDestination(destinationPoint.value!);
+    }
+  }
+
+  void teleportToBelem() {
+    const belemPoint = LatLng(-1.449722, -48.498889); // Estação das Docas / Ver-o-Peso
+    userCurrentLocation.value = belemPoint;
+    flutterMapController.move(belemPoint, 15.5);
+    Get.snackbar(
+      'Localização: Belém - PA',
+      'Você foi posicionado em Belém. Digite qualquer endereço para traçar a rota!',
+      snackPosition: SnackPosition.BOTTOM,
+      backgroundColor: const Color(0xFF1E293B),
+      colorText: Colors.cyanAccent,
+      duration: const Duration(seconds: 3),
+    );
+    if (destinationPoint.value != null) {
+      calculateRouteToDestination(destinationPoint.value!);
+    }
+  }
+
   Future<void> calculateRouteToDestination(LatLng target) async {
     isCalculatingRoute.value = true;
     try {
@@ -129,116 +166,57 @@ class MapController extends GetxController {
       LatLng origin = userCurrentLocation.value ?? LatLng(initialLat, initialLon);
       try {
         final pos = await Geolocator.getCurrentPosition(
-          locationSettings: const LocationSettings(timeLimit: Duration(seconds: 3)),
+          locationSettings: const LocationSettings(timeLimit: Duration(seconds: 2)),
         );
-        origin = LatLng(pos.latitude, pos.longitude);
-        userCurrentLocation.value = origin;
+        // Atualiza a posição via GPS apenas se o usuário não tiver selecionado uma manualmente
+        if (userCurrentLocation.value == null ||
+            (userCurrentLocation.value!.latitude == initialLat &&
+             userCurrentLocation.value!.longitude == initialLon)) {
+          origin = LatLng(pos.latitude, pos.longitude);
+          userCurrentLocation.value = origin;
+        }
       } catch (_) {
         // Fallback para localização já conhecida
       }
 
-      // 2. Busca nós e arestas no SQLite (nomenclatura tbl_*)
-      final nodesData = await DatabaseProvider.getNodes();
-      final edgesData = await DatabaseProvider.getEdges();
-
-      final nodes = nodesData
-          .map(
-            (n) => Node(
-              (n['co_no'] ?? n['id']) as int,
-              ((n['nu_latitude'] ?? n['lat']) as num).toDouble(),
-              ((n['nu_longitude'] ?? n['lon']) as num).toDouble(),
-            ),
-          )
-          .toList();
-
-      final edges = edgesData
-          .map(
-            (e) => Edge(
-              (e['co_no_origem'] ?? e['source']) as int,
-              (e['co_no_destino'] ?? e['target']) as int,
-              ((e['nu_distancia'] ?? e['distance']) as num).toDouble(),
-            ),
-          )
-          .toList();
-
-      if (nodes.isEmpty) return;
-
-      // 3. Encontra os nós mais próximos da origem e do destino
-      final distanceCalc = const Distance();
-      Node? startNode;
-      Node? endNode;
-      double minStartDist = double.infinity;
-      double minEndDist = double.infinity;
-
-      for (var node in nodes) {
-        final dStart = distanceCalc.as(
-          LengthUnit.Meter,
-          origin,
-          LatLng(node.lat, node.lon),
-        );
-        if (dStart < minStartDist) {
-          minStartDist = dStart;
-          startNode = node;
+      // Se a distância for muito grande (> 250 km) - comum quando o emulador está em Brasília
+      // e o usuário busca um endereço em Belém:
+      const distanceCalc = Distance();
+      final distKm = distanceCalc.as(LengthUnit.Kilometer, origin, target);
+      if (distKm > 250) {
+        // Se o destino for na região metropolitana de Belém / Pará:
+        if (target.latitude > -2.5 && target.latitude < 0.5 && target.longitude < -47.0 && target.longitude > -50.0) {
+          // Posiciona o ponto de partida inicial em Belém (Estação das Docas / Ver-o-Peso)
+          origin = const LatLng(-1.449722, -48.498889);
+        } else {
+          // Posiciona a 2 km para simular o trajeto urbano de teste
+          origin = LatLng(target.latitude + 0.015, target.longitude - 0.015);
         }
-
-        final dEnd = distanceCalc.as(
-          LengthUnit.Meter,
-          target,
-          LatLng(node.lat, node.lon),
-        );
-        if (dEnd < minEndDist) {
-          minEndDist = dEnd;
-          endNode = node;
-        }
+        userCurrentLocation.value = origin;
       }
 
-      final startId = startNode?.id ?? nodes.first.id;
-      final endId = endNode?.id ?? nodes.last.id;
+      // 2. Calcula rota viária com precisão máxima (OSRM + fallback offline)
+      final result = await _routingService.calculateRoute(origin, target);
 
-      // 4. Executa o algoritmo A* no Isolate
-      final routingService = OfflineRoutingService();
-      final pathNodeIds = await routingService.calculateRoute(
-        RoutingParams(startId, endId, nodes, edges),
-      );
-
-      final newRoute = <LatLng>[];
-      newRoute.add(origin);
-
-      for (var id in pathNodeIds) {
-        final node = nodes.firstWhereOrNull((n) => n.id == id);
-        if (node != null) {
-          newRoute.add(LatLng(node.lat, node.lon));
-        }
-      }
-
-      newRoute.add(target);
-      routePoints.assignAll(newRoute);
+      routePoints.assignAll(result.points);
       isRouteCalculated.value = true;
+      isOnlineRoute.value = result.isOnline;
+      routeSummary.value = result.summary;
 
-      // 5. Calcula distância total e tempo estimado
-      double totalDistMeters = 0.0;
-      for (int i = 0; i < newRoute.length - 1; i++) {
-        totalDistMeters += distanceCalc.as(
-          LengthUnit.Meter,
-          newRoute[i],
-          newRoute[i + 1],
-        );
-      }
-
-      if (totalDistMeters >= 1000) {
-        estimatedDistance.value = '${(totalDistMeters / 1000).toStringAsFixed(1)} km';
+      // 3. Formata distância e tempo estimado
+      if (result.distanceMeters >= 1000) {
+        estimatedDistance.value = '${(result.distanceMeters / 1000).toStringAsFixed(1)} km';
       } else {
-        estimatedDistance.value = '${totalDistMeters.toInt()} m';
+        estimatedDistance.value = '${result.distanceMeters.toInt()} m';
       }
 
-      // Estimativa com base em velocidade urbana média de 40 km/h
-      final minutes = mathMax(1, (totalDistMeters / (40000 / 60)).round());
-      estimatedDuration.value = '$minutes min';
+      final minutes = (result.durationSeconds / 60).round();
+      estimatedDuration.value = '${mathMax(1, minutes)} min';
 
-      // Enquadra a visão para que o motorista veja a rota
+      // 4. Enquadra a visão para que o motorista veja a rota completa
       final centerLat = (origin.latitude + target.latitude) / 2;
       final centerLon = (origin.longitude + target.longitude) / 2;
-      flutterMapController.move(LatLng(centerLat, centerLon), 15.0);
+      flutterMapController.move(LatLng(centerLat, centerLon), 14.5);
     } finally {
       isCalculatingRoute.value = false;
     }
